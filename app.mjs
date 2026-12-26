@@ -2,7 +2,7 @@ import {views,pose,quality,verdict,hold} from './logic.mjs';
 import {zip} from './zip.mjs';
 const $=id=>document.getElementById(id), video=$('video'), agree=$('agree');
 const samples=[], shots=[], urls=[], segments=[];
-let pendingStill, stillURL, stillSelection=0;
+let pendingStill, stillURL, stillSelection=0, preparing=false;
 let generation=0, stream, detector, archive, index=0, lastVideo=-1, lastCheck=0, interval=125;
 const input=document.createElement('canvas'), inputCtx=input.getContext('2d');
 const probe=document.createElement('canvas');probe.width=probe.height=96;
@@ -85,14 +85,11 @@ async function frame(t,run){
       else{
         $('status').textContent='Замрите на секунду…';
         if(hold(samples,p,t)){
-          const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;
-          canvas.getContext('2d').drawImage(video,0,0);
-          const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.96));
+          const shot=await jpeg(video,video.videoWidth,video.videoHeight,()=>run===generation);
           if(run!==generation)return;
-          if(!blob)throw new Error('capture');
-          shots.push({blob,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth,width:canvas.width,height:canvas.height});
+          shots.push({...shot,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth});
           samples.length=0;segments[index++].classList.add('ok');
-          if(index===views.length){await review(run);return;}
+          if(index===views.length){offerExtras();return;}
           prompt();
         }
       }
@@ -104,20 +101,47 @@ function url(blob){const value=URL.createObjectURL(blob);urls.push(value);return
 async function review(run){
   stop();$('capture').hidden=true;$('switchManual').hidden=true;$('status').textContent='Готовим снимки…';
   const files=[], meta=[];
-  for(const [i,{blob,label,...data}] of shots.entries()){
+  for(const [i,{blob,thumbnail,label,...data}] of shots.entries()){
     const filename=`${i+1}-${data.view}.${data.extension}`;files.push([filename,blob]);meta.push({filename,...data});
     const figure=document.createElement('figure'), img=document.createElement('img'), caption=document.createElement('figcaption');
-    img.src=url(blob);img.alt=label;caption.textContent=label;figure.append(img,caption);$('photos').append(figure);
+    img.src=url(thumbnail);img.alt=label;caption.textContent=label+(data.method==='manual'?' · вручную':'');figure.append(img,caption);$('photos').append(figure);
   }
   files.push(['capture.json',new Blob([JSON.stringify({sdk:'0.10.32',model:'float16/1',units:'degrees',mirrored:false,views:meta},null,2)])]);
-  const file=await zip(files);if(run!==generation)return;
+  const file=await zip(files,{active:()=>run===generation,progress:(done,total)=>{if(run===generation)$('status').textContent=`Готовим ZIP: ${done} из ${total}`;}});if(run!==generation)return;
   archive=file;$('download').href=url(file);$('share').hidden=!navigator.canShare?.({files:[file]});
   $('review').hidden=false;$('status').textContent='';
 }
 $('share').onclick=async()=>{try{await navigator.share({files:[archive]});}catch(e){if(e.name!=='AbortError')$('status').textContent='Используйте «Сохранить ZIP».';}};
 
 const manualViews=[...views,['ear-left','Попросите взрослого снять левое ухо'],['ear-right','Попросите взрослого снять правое ухо'],['back','Попросите взрослого снять затылок']];
-const extensions={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif'};
+const supported=new Set(['image/jpeg','image/png','image/webp','image/heic','image/heif']);
+const encode=(canvas,q)=>new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?.type==='image/jpeg'?resolve(blob):reject(new Error('JPEG')),'image/jpeg',q));
+async function jpeg(source,w,h,active){
+  if(!active())throw new DOMException('Cancelled','AbortError');
+  const canvas=document.createElement('canvas');
+  const draw=(max)=>{
+    const scale=Math.min(1,max/Math.max(w,h));
+    canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+    const ctx=canvas.getContext('2d',{alpha:false});
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.imageSmoothingQuality='high';ctx.drawImage(source,0,0,canvas.width,canvas.height);
+  };
+  try{
+    draw(2560);
+    let blob=await encode(canvas,.92);
+    if(blob.size>2*1024*1024){draw(2048);blob=await encode(canvas,.86);}
+    if(blob.size>2*1024*1024)throw new Error('JPEG too large');
+    if(!active())throw new DOMException('Cancelled','AbortError');
+    const width=canvas.width,height=canvas.height;
+    draw(320);
+    return {blob,thumbnail:await encode(canvas,.84),width,height};
+  }finally{canvas.width=canvas.height=1;}
+}
+function offerExtras(){
+  stop();$('capture').hidden=true;$('switchManual').hidden=true;
+  $('status').textContent='Сняты семь основных ракурсов. Уши и затылок можно снять дополнительно вручную.';
+  $('manualCapture').hidden=false;manualPrompt();
+}
 function clearStill(){
   stillSelection++;
   if(stillURL)URL.revokeObjectURL(stillURL);
@@ -137,18 +161,23 @@ function manualStart(){
 $('manual').onclick=()=>{if(agree.checked)manualStart();};
 $('switchManual').onclick=()=>{manualStart();$('status').textContent='Проверка ракурса вручную.';};
 $('still').onchange=async()=>{
+  if(preparing)return;
   const file=$('still').files[0];clearStill();
   if(!file)return;
-  const extension=extensions[file.type];
-  if(!extension || file.size>24*1024*1024){$('status').textContent='Выберите фото JPEG, PNG, WebP или HEIF до 24 МБ.';return;}
-  const id=stillSelection;
-  stillURL=URL.createObjectURL(file);
-  const image=$('stillPreview');image.src=stillURL;
-  try{await image.decode();}catch{if(id===stillSelection)$('status').textContent='Телефон не смог открыть фото. Попробуйте JPEG.';return;}
-  if(id!==stillSelection)return;
-  image.hidden=false;
-  pendingStill={blob:file,extension,width:image.naturalWidth,height:image.naturalHeight};
-  $('accept').disabled=false;$('status').textContent='Снимок ждёт вашей проверки.';
+  if(!supported.has(file.type) || file.size>16*1024*1024){$('status').textContent='Выберите фото JPEG, PNG, WebP или HEIF до 16 МБ.';return;}
+  const id=stillSelection, inputURL=URL.createObjectURL(file);
+  const image=new Image();image.src=inputURL;
+  preparing=true;$('still').disabled=true;$('status').textContent='Обрабатываем фото на телефоне…';
+  try{
+    await image.decode();
+    const shot=await jpeg(image,image.naturalWidth,image.naturalHeight,()=>id===stillSelection);
+    if(id!==stillSelection)return;
+    stillURL=URL.createObjectURL(shot.thumbnail);
+    const preview=$('stillPreview');preview.src=stillURL;preview.hidden=false;
+    pendingStill={...shot,extension:'jpg'};
+    $('accept').disabled=false;$('status').textContent='Снимок ждёт вашей проверки.';
+  }catch{if(id===stillSelection)$('status').textContent='Не удалось обработать фото. Попробуйте другой JPEG.';}
+  finally{image.removeAttribute('src');URL.revokeObjectURL(inputURL);preparing=false;$('still').disabled=false;}
 };
 function manualReview(){
   clearStill();$('manualCapture').hidden=true;
