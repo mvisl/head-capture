@@ -6,7 +6,7 @@ const yieldUI=()=>new Promise(resolve=>setTimeout(resolve,0));
 export async function zip(files,{active=()=>true,progress=()=>{}}={}) {
   const encoder=new TextEncoder(), blocks=[], directory=[];
   let offset=0, directoryBytes=0, completed=0;
-  if(files.reduce((bytes,[,file])=>bytes+file.size,0)>21*1024*1024)throw new Error("Archive too large");
+  if(files.reduce((bytes,[,file])=>bytes+file.size,0)>26*1024*1024)throw new Error("Archive too large");
   function record(size){const b=new Uint8Array(size),v=new DataView(b.buffer);return [b,(i,n)=>v.setUint16(i,n,true),(i,n)=>v.setUint32(i,n,true)];}
   for(const [name,blob] of files){
     const key=encoder.encode(name);

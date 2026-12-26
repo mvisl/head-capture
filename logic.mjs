@@ -19,10 +19,22 @@ export function quality(rgba,w,h) {
   }
   return {light:sum/y.length, clipped:clipped/y.length, sharpness:lap/((w-2)*(h-2))};
 }
+// Require consecutive face measurements. A dark frame never counts, even
+// before the hint appears or while exposure is recovering.
+export function lighting(state,q){
+  if(!q){state.dark=false;state.count=0;return '';}
+  const threshold=state.dark?60:52;
+  const changed=state.dark?q.light>=threshold:q.light<threshold;
+  state.count=changed?state.count+1:0;
+  if(state.count>=3){state.dark=!state.dark;state.count=0;}
+  if(state.dark)return 'Включите свет';
+  return q.light<52?'Проверяем освещение…':'';
+}
 export function verdict(p,q,view,faceWidth) {
   if(!p) return 'В кадре должно быть одно лицо.';
   if(faceWidth<.25 || faceWidth>.72) return 'Поместите лицо в овал.';
-  if(q.light<52 || q.light>214 || q.clipped>.36) return 'Повернитесь к мягкому свету.';
+  if(q.light<52) return 'Проверяем освещение…';
+  if(q.light>214 || q.clipped>.36) return 'Уберите прямой свет с лица.';
   if(q.sharpness<42) return 'Снимок размытый. Держите телефон неподвижно.';
   if(Math.abs(p.yaw-view[2])>8 || Math.abs(p.pitch-view[3])>8 || Math.abs(p.roll)>13) return view[1];
   return '';

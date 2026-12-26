@@ -1,11 +1,13 @@
-import {views,pose,quality,verdict,hold} from './logic.mjs?v=scan4';
-import {zip} from './zip.mjs';
+import {views,pose,quality,verdict,hold,lighting} from './logic.mjs?v=scan5';
+import {startRecording} from './recording.mjs?v=scan5';
+import {zip} from './zip.mjs?v=scan5';
 const $=id=>document.getElementById(id), video=$('video');
 const samples=[], shots=[], urls=[], segments=[];
 let pendingStill, stillURL, stillSelection=0, preparing=false;
 let centering=false, guideSize;
+const lightState={dark:false,count:0};
 const recenterAt=new Set([3,5,6]);
-let generation=0, stream, detector, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
+let generation=0, stream, detector, recording, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
 const input=document.createElement('canvas'), inputCtx=input.getContext('2d');
 const probe=document.createElement('canvas');probe.width=probe.height=96;
 const ctx=probe.getContext('2d',{willReadFrequently:true});
@@ -28,7 +30,7 @@ function layoutRing(){
   for(const [i,line] of segments.entries()){
     const a=(i+.5)*2*Math.PI/segments.length-Math.PI/2;
     const x=Math.cos(a), y=Math.sin(a);
-    attrs(line,{x1:cx+x*(rx+8),y1:cy+y*(ry+8),x2:cx+x*(rx+12),y2:cy+y*(ry+12)});
+    attrs(line,{x1:cx+x*(rx+8),y1:cy+y*(ry+8),x2:cx+x*(rx+15),y2:cy+y*(ry+15)});
   }
 }
 addEventListener('resize',layoutRing);
@@ -67,11 +69,8 @@ function showPosition(advice){
   const tipX=x+dx*24,tipY=y+dy*24;
   attrs(correction,{d:`M ${x} ${y} L ${tipX} ${tipY} m ${-dx*8-dy*7} ${-dy*8+dx*7} L ${tipX} ${tipY} l ${-dx*8+dy*7} ${-dy*8-dx*7}`});
 }
-function showProgress(fraction=0){
-  for(const [i,line] of segments.entries()){
-    line.classList.toggle('ok',i<index*6);
-    line.classList.toggle('tracking',i>=index*6 && i<index*6+Math.floor(fraction*6));
-  }
+function showProgress(){
+  for(const [i,line] of segments.entries())line.classList.toggle('ok',i<index*6);
 }
 function stop(){
   clearTimeout(loadTimer);
@@ -79,11 +78,11 @@ function stop(){
   detector?.close();detector=undefined;
 }
 function clear(message=''){
-  generation++;stop();clearStill();
+  generation++;recording && recording.discard();recording=undefined;stop();clearStill();
   for(const url of urls.splice(0)) URL.revokeObjectURL(url);
   shots.length=samples.length=0;index=0;centering=false;lastAccepted=0;slowFrames=0;trackOutline(null);
   $('photos').replaceChildren();$('download').removeAttribute('href');
-  showProgress();showPosition(null);
+  showProgress();showPosition(null);lighting(lightState,null);
   for(const id of ['capture','manualCapture','review','cancel','switchManual'])$(id).hidden=true;
   $('intro').hidden=Boolean(message);$('hint').textContent='';$('status').textContent=message;
 }
@@ -150,25 +149,30 @@ async function frame(t,run){
         }
       }
       showPosition(advice);
+      const lightProblem=lighting(lightState,q);
+      if(recording===undefined && index===0 && p && q && !lightProblem && !advice && q.light<=214 && q.clipped<=.36 && q.sharpness>=42 && faceWidth>=.25 && faceWidth<=.72){
+        recording=startRecording(stream) || false;
+      }
+      if(recording && p && q && !lightProblem && !advice && q.light>=52 && q.light<=214 && q.clipped<=.36 && q.sharpness>=42)recording.sample(p,q);
       const target=centering?views[0]:views[index];
-      const problem=advice?.label || verdict(q?p:null,q,target,faceWidth);
+      const problem=lightProblem || advice?.label || verdict(q?p:null,q,target,faceWidth);
       if(problem){
-        samples.length=0;showProgress();$('prompt').textContent=advice?.label || (centering?'Верните голову в центр':views[index][1]);
+        samples.length=0;showProgress();$('prompt').textContent=(lightProblem==='Включите свет'?lightProblem:advice?.label) || (centering?'Верните голову в центр':views[index][1]);
         $('direction').textContent=advice?'':centering?'◎':directions[index];
-        $('hint').textContent=advice?'':problem===target[1]?'':problem;
+        $('hint').textContent=problem==='Включите свет'?'Лицо слишком тёмное для съёмки.':problem==='Проверяем освещение…'?problem:advice?'':problem===target[1]?'':problem;
       }else{
         prompt();
         const ready=hold(samples,p,t);
         $('hint').textContent=centering?'':'Задержитесь на мгновение';
-        showProgress(centering?0:Math.min(.99,(t-samples[0].t)/420));
         if(ready){
           if(centering){
             centering=false;lastAccepted=t;samples.length=0;prompt();
             requestAnimationFrame(next=>frame(next,run));return;
           }
+          const videoMs=recording?recording.offset():null;
           const shot=await jpeg(video,video.videoWidth,video.videoHeight,()=>run===generation);
           if(run!==generation)return;
-          shots.push({...shot,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth});
+          shots.push({...shot,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth,videoMs});
           samples.length=0;lastAccepted=t;index++;
           showProgress();
           centering=recenterAt.has(index);
@@ -182,17 +186,22 @@ async function frame(t,run){
 }
 function url(blob){const value=URL.createObjectURL(blob);urls.push(value);return value;}
 async function review(run){
-  stop();$('capture').hidden=true;$('switchManual').hidden=true;$('status').textContent='Готовим снимки…';
+  $('capture').hidden=true;$('switchManual').hidden=true;$('status').textContent='Готовим архив…';
+  const clip=recording?await recording.finish():null;
+  if(run!==generation)return;
+  recording=undefined;stop();
   const files=[], meta=[];
   for(const [i,{blob,thumbnail,label,...data}] of shots.entries()){
     const filename=`${i+1}-${data.view}.${data.extension}`;files.push([filename,blob]);meta.push({filename,...data});
     const figure=document.createElement('figure'), img=document.createElement('img'), caption=document.createElement('figcaption');
     img.src=url(thumbnail);img.alt=label;caption.textContent=label+(data.method==='manual'?' · вручную':'');figure.append(img,caption);$('photos').append(figure);
   }
-  files.push(['capture.json',new Blob([JSON.stringify({sdk:'0.10.32',model:'float16/1',units:'degrees',mirrored:false,views:meta},null,2)])]);
+  if(clip)files.push([clip.file,clip.blob]);
+  if(!clip)for(const view of meta)delete view.videoMs;
+  files.push(['capture.json',new Blob([JSON.stringify({sdk:'0.10.32',model:'float16/1',units:'degrees',mirrored:false,views:meta,video:clip?{file:clip.file,audio:false,poses:clip.poses}:null},null,2)])]);
   const file=await zip(files,{active:()=>run===generation,progress:(done,total)=>{if(run===generation)$('status').textContent=`Готовим ZIP: ${done} из ${total}`;}});if(run!==generation)return;
   $('download').href=url(file);
-  $('resultText').textContent=`Снимков: ${shots.length}. Архив сохранится на телефоне.`;
+  $('resultText').textContent=`Снимков: ${shots.length}.${clip?' В архиве также короткое видео без звука.':' Видео не сохранено. В архиве будут снимки.'}`;
   $('review').hidden=false;$('cancel').hidden=true;$('status').textContent='';
 }
 
@@ -233,7 +242,7 @@ function manualPrompt(){
   $('still').setAttribute('capture',index<views.length?'user':'environment');
 }
 function manualStart(){
-  generation++;stop();samples.length=0;
+  generation++;recording && recording.discard();recording=undefined;stop();samples.length=0;
   for(const id of ['intro','capture','switchManual'])$(id).hidden=true;
   $('manualCapture').hidden=false;$('cancel').hidden=false;manualPrompt();
 }

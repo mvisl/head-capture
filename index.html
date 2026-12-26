@@ -1,9 +1,9 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://storage.googleapis.com; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'">
-<title>Съёмка ракурсов</title><link rel="stylesheet" href="./style.css?v=scan4"></head><body><main>
+<title>Съёмка ракурсов</title><link rel="stylesheet" href="./style.css?v=scan5"></head><body><main>
 <section id="intro" class="sheet">
 <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><ellipse cx="32" cy="32" rx="21" ry="25"/><path d="M24 27h1m14 0h1m-14 13q6 5 12 0"/></svg>
-<h1>Съёмка лица</h1><p>Поверните голову по подсказкам. Снимки останутся на телефоне, пока вы сами их не передадите.</p><button id="start">Начать съёмку</button></section>
+<h1>Съёмка лица</h1><p>Поверните голову по подсказкам. Короткое видео без звука и снимки сохраняются только на телефоне.</p><button id="start">Начать съёмку</button></section>
 <section id="capture" hidden>
 <video id="video" muted autoplay playsinline></video>
 <svg id="ring" aria-hidden="true"><ellipse id="guide"/><polygon id="outline"/><path id="correction"/></svg>
@@ -13,4 +13,4 @@
 <p id="status" role="status"></p>
 <section id="review" class="sheet" hidden><div class="doneMark" aria-hidden="true">✓</div><h2>Готово</h2><p id="resultText"></p><a id="download" class="button" download="head-views.zip">Сохранить</a><details><summary>Посмотреть снимки</summary><div id="photos"></div></details></section>
 <button id="cancel" aria-label="Закрыть съёмку и удалить снимки" hidden>×</button>
-</main><script type="module" src="./app.mjs?v=scan4"></script></body></html>
+</main><script type="module" src="./app.mjs?v=scan5"></script></body></html>
