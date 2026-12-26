@@ -21,7 +21,7 @@ export function quality(rgba,w,h) {
 }
 export function verdict(p,q,view,faceWidth) {
   if(!p) return 'В кадре должно быть одно лицо.';
-  if(faceWidth<.25 || faceWidth>.72) return 'Поместите лицо в круг.';
+  if(faceWidth<.25 || faceWidth>.72) return 'Поместите лицо в овал.';
   if(q.light<52 || q.light>214 || q.clipped>.36) return 'Повернитесь к мягкому свету.';
   if(q.sharpness<42) return 'Снимок размытый. Держите телефон неподвижно.';
   if(Math.abs(p.yaw-view[2])>8 || Math.abs(p.pitch-view[3])>8 || Math.abs(p.roll)>13) return view[1];

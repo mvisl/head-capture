@@ -1,55 +1,81 @@
-import {views,pose,quality,verdict,hold} from './logic.mjs';
+import {views,pose,quality,verdict,hold} from './logic.mjs?v=scan3';
 import {zip} from './zip.mjs';
-const $=id=>document.getElementById(id), video=$('video'), agree=$('agree');
+const $=id=>document.getElementById(id), video=$('video');
 const samples=[], shots=[], urls=[], segments=[];
 let pendingStill, stillURL, stillSelection=0, preparing=false;
-let generation=0, stream, detector, archive, index=0, lastVideo=-1, lastCheck=0, interval=125;
+let generation=0, stream, detector, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
 const input=document.createElement('canvas'), inputCtx=input.getContext('2d');
 const probe=document.createElement('canvas');probe.width=probe.height=96;
 const ctx=probe.getContext('2d',{willReadFrequently:true});
-for(let i=0;i<views.length;i++){
-  const c=document.createElementNS('http://www.w3.org/2000/svg','circle');
-  for(const [k,v] of Object.entries({cx:50,cy:50,r:47,pathLength:100,'stroke-dasharray':'11 89','stroke-dashoffset':-100*i/views.length,transform:'rotate(-90 50 50)'})) c.setAttribute(k,v);
-  $('ring').append(c);segments.push(c);
+const directions=['','←','←','→','→','↑','↓'];
+const ovalIds=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+const ring=$('ring'), guide=$('guide'), outline=$('outline');
+for(let i=0;i<views.length*6;i++){
+  const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+  ring.append(line);segments.push(line);
+}
+function attrs(element,values){
+  for(const [key,value] of Object.entries(values))element.setAttribute(key,value);
+}
+function layoutRing(){
+  const {width:w,height:h}=ring.getBoundingClientRect();
+  if(!w || !h)return;
+  const cx=w/2,cy=h*.42,rx=Math.min(w*.33,h*.23),ry=rx*1.32;
+  attrs(guide,{cx,cy,rx,ry});
+  for(const [i,line] of segments.entries()){
+    const a=(i+.5)*2*Math.PI/segments.length-Math.PI/2;
+    const x=Math.cos(a), y=Math.sin(a);
+    attrs(line,{x1:cx+x*(rx+8),y1:cy+y*(ry+8),x2:cx+x*(rx+12),y2:cy+y*(ry+12)});
+  }
+}
+addEventListener('resize',layoutRing);
+function trackOutline(points){
+  const w=video.videoWidth,h=video.videoHeight,vw=video.clientWidth,vh=video.clientHeight;
+  if(!points || points.length<468 || !w || !h){outline.removeAttribute('points');return;}
+  const scale=Math.max(vw/w,vh/h);
+  const px=x=>vw/2+(.5-x)*w*scale,py=y=>vh/2+(y-.5)*h*scale;
+  attrs(outline,{points:ovalIds.map(id=>`${px(points[id].x).toFixed(1)},${py(points[id].y).toFixed(1)}`).join(' ')});
+  return {px,py,vw,vh};
 }
 function stop(){
+  clearTimeout(loadTimer);
   stream?.getTracks().forEach(t=>t.stop());stream=undefined;video.srcObject=null;
   detector?.close();detector=undefined;
 }
 function clear(message=''){
   generation++;stop();clearStill();
   for(const url of urls.splice(0)) URL.revokeObjectURL(url);
-  shots.length=samples.length=0;archive=undefined;index=0;
+  shots.length=samples.length=0;index=0;lastAccepted=0;slowFrames=0;trackOutline(null);
   $('photos').replaceChildren();$('download').removeAttribute('href');
   for(const c of segments)c.classList.remove('ok');
   for(const id of ['capture','manualCapture','review','cancel','switchManual'])$(id).hidden=true;
-  $('intro').hidden=Boolean(message);agree.checked=false;$('start').disabled=$('manual').disabled=true;$('status').textContent=message;
+  $('intro').hidden=Boolean(message);$('hint').textContent='';$('status').textContent=message;
 }
 function prompt(){
-  $('count').textContent=`Ракурс ${index+1} из ${views.length}`;
+  $('count').textContent=`${index} из ${views.length} снято`;
+  $('direction').textContent=directions[index];
   $('prompt').textContent=views[index][1];
 }
-agree.onchange=()=>{$('start').disabled=$('manual').disabled=!agree.checked;};
 $('cancel').onclick=()=>clear();
-$('done').onclick=()=>clear('Готово, спасибо');
 addEventListener('pagehide',()=>clear());
 document.addEventListener('visibilitychange',()=>{if(document.hidden && stream)clear();});
 $('start').onclick=async()=>{
-  if(!agree.checked)return;
   const run=++generation;
-  $('intro').hidden=true;$('cancel').hidden=false;$('switchManual').hidden=false;$('status').textContent='Открываем камеру…';
+  $('intro').hidden=true;$('cancel').hidden=false;$('capture').hidden=false;
+  $('prompt').textContent='Открываем камеру…';$('status').textContent='';layoutRing();
   try{
     if(!navigator.mediaDevices?.getUserMedia) throw new Error('secure');
     const camera=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080}}});
     if(run!==generation){camera.getTracks().forEach(t=>t.stop());return;}
     stream=camera;video.srcObject=stream;await video.play();
     if(run!==generation)return;
-    $('status').textContent='Загружаем модель на телефон…';
+    $('prompt').textContent='Готовим съёмку…';
+    loadTimer=setTimeout(()=>{if(run===generation)$('switchManual').hidden=false;},12000);
     const {FaceLandmarker,FilesetResolver}=await import('./vendor/package/vision_bundle.mjs');
     const files=await FilesetResolver.forVisionTasks('./vendor/package/wasm');
     const model=await FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},runningMode:'VIDEO',numFaces:2,outputFacialTransformationMatrixes:true});
     if(run!==generation){model.close();return;}
-    detector=model;lastVideo=-1;lastCheck=0;$('capture').hidden=false;$('switchManual').hidden=false;prompt();requestAnimationFrame(t=>frame(t,run));
+    clearTimeout(loadTimer);detector=model;lastVideo=-1;lastCheck=0;lastAccepted=performance.now();slowFrames=0;interval=125;$('switchManual').hidden=true;prompt();requestAnimationFrame(t=>frame(t,run));
   }catch(e){if(run===generation){manualStart();$('status').textContent=e.name==='NotAllowedError'?'Камера закрыта. Можно снять ракурс вручную через системную камеру.':e.message==='secure'?'Откройте страницу по HTTPS.':'Автоматическая съёмка недоступна. Продолжите вручную.';}}
 };
 async function frame(t,run){
@@ -63,8 +89,12 @@ async function frame(t,run){
       if(input.width!==width || input.height!==height){input.width=width;input.height=height;}
       inputCtx.drawImage(video,0,0,width,height);
       const result=detector.detectForVideo(input,t);
-      interval=Math.min(300,Math.max(125,(performance.now()-before)*2));
+      const cost=performance.now()-before;
+      interval=Math.min(300,Math.max(125,cost*2));
+      slowFrames=cost>240?slowFrames+1:0;
+      if(slowFrames>=5 || t-lastAccepted>24000)$('switchManual').hidden=false;
       const points=result.faceLandmarks.length===1?result.faceLandmarks[0]:null;
+      const screen=trackOutline(points);
       const raw=points?pose(result.facialTransformationMatrixes[0]?.data):null;
       const p=raw?{yaw:-raw.yaw,pitch:-raw.pitch,roll:raw.roll}:null;
       let q,faceWidth=0;
@@ -72,24 +102,29 @@ async function frame(t,run){
         const w=video.videoWidth,h=video.videoHeight;
         const left=Math.min(...points.map(v=>v.x))*w,right=Math.max(...points.map(v=>v.x))*w;
         const top=Math.min(...points.map(v=>v.y))*h,bottom=Math.max(...points.map(v=>v.y))*h;
-        const side=Math.min(w,h);
-        const inside=left>(w-side)/2 && right<(w+side)/2 && top>(h-side)/2 && bottom<(h+side)/2;
-        faceWidth=inside?(right-left)/side:0;
+        const {px,py,vw,vh}=screen || {};
+        if(screen){
+          const shown=px(left/w)-px(right/w);
+          const centerX=(px(left/w)+px(right/w))/2,centerY=(py(top/h)+py(bottom/h))/2;
+          const inside=Math.abs(centerX-vw*.5)<vw*.15 && Math.abs(centerY-vh*.42)<vh*.16 && py(top/h)>0 && py(bottom/h)<vh*.75;
+          faceWidth=inside?shown/vw:0;
+        }
         if(right>left && bottom>top){
           ctx.drawImage(video,left,top,right-left,bottom-top,0,0,96,96);
           q=quality(ctx.getImageData(0,0,96,96).data,96,96);
         }
       }
       const problem=verdict(q?p:null,q,views[index],faceWidth);
-      if(problem){samples.length=0;$('status').textContent=problem;}
+      if(problem){samples.length=0;$('hint').textContent=problem===views[index][1]?'':problem;}
       else{
-        $('status').textContent='Замрите на секунду…';
+        $('hint').textContent='Замрите на секунду…';
         if(hold(samples,p,t)){
           const shot=await jpeg(video,video.videoWidth,video.videoHeight,()=>run===generation);
           if(run!==generation)return;
           shots.push({...shot,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth});
-          samples.length=0;segments[index++].classList.add('ok');
-          if(index===views.length){offerExtras();return;}
+          samples.length=0;lastAccepted=t;index++;
+          for(const c of segments.slice(0,index*6))c.classList.add('ok');
+          if(index===views.length){await review(run);return;}
           prompt();
         }
       }
@@ -108,12 +143,12 @@ async function review(run){
   }
   files.push(['capture.json',new Blob([JSON.stringify({sdk:'0.10.32',model:'float16/1',units:'degrees',mirrored:false,views:meta},null,2)])]);
   const file=await zip(files,{active:()=>run===generation,progress:(done,total)=>{if(run===generation)$('status').textContent=`Готовим ZIP: ${done} из ${total}`;}});if(run!==generation)return;
-  archive=file;$('download').href=url(file);$('share').hidden=!navigator.canShare?.({files:[file]});
-  $('review').hidden=false;$('status').textContent='';
+  $('download').href=url(file);
+  $('resultText').textContent=`Снимков: ${shots.length}. Архив сохранится на телефоне.`;
+  $('review').hidden=false;$('cancel').hidden=true;$('status').textContent='';
 }
-$('share').onclick=async()=>{try{await navigator.share({files:[archive]});}catch(e){if(e.name!=='AbortError')$('status').textContent='Используйте «Сохранить ZIP».';}};
 
-const manualViews=[...views,['ear-left','Попросите взрослого снять левое ухо'],['ear-right','Попросите взрослого снять правое ухо'],['back','Попросите взрослого снять затылок']];
+const manualViews=[...views,['ear-left','Снимите левое ухо'],['ear-right','Снимите правое ухо'],['back','Снимите затылок']];
 const supported=new Set(['image/jpeg','image/png','image/webp','image/heic','image/heif']);
 const encode=(canvas,q)=>new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?.type==='image/jpeg'?resolve(blob):reject(new Error('JPEG')),'image/jpeg',q));
 async function jpeg(source,w,h,active){
@@ -137,11 +172,6 @@ async function jpeg(source,w,h,active){
     return {blob,thumbnail:await encode(canvas,.84),width,height};
   }finally{canvas.width=canvas.height=1;}
 }
-function offerExtras(){
-  stop();$('capture').hidden=true;$('switchManual').hidden=true;
-  $('status').textContent='Сняты семь основных ракурсов. Уши и затылок можно снять дополнительно вручную.';
-  $('manualCapture').hidden=false;manualPrompt();
-}
 function clearStill(){
   stillSelection++;
   if(stillURL)URL.revokeObjectURL(stillURL);
@@ -150,6 +180,7 @@ function clearStill(){
 }
 function manualPrompt(){
   $('manualPrompt').textContent=manualViews[index][1];
+  $('manualCount').textContent=index<views.length?`Ракурс ${index+1} из ${views.length}`:'Дополнительный ракурс';
   $('skipBack').hidden=index<views.length;
   $('still').setAttribute('capture',index<views.length?'user':'environment');
 }
@@ -158,7 +189,6 @@ function manualStart(){
   for(const id of ['intro','capture','switchManual'])$(id).hidden=true;
   $('manualCapture').hidden=false;$('cancel').hidden=false;manualPrompt();
 }
-$('manual').onclick=()=>{if(agree.checked)manualStart();};
 $('switchManual').onclick=()=>{manualStart();$('status').textContent='Проверка ракурса вручную.';};
 $('still').onchange=async()=>{
   if(preparing)return;
