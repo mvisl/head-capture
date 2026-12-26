@@ -1,8 +1,8 @@
 const deg = n => n * 180 / Math.PI;
 export const views = [
-  ['front','Смотрите прямо',0,0], ['left-q','Слегка повернитесь влево',-23,0],
-  ['left','Повернитесь дальше влево',-44,0], ['right-q','Слегка повернитесь вправо',23,0],
-  ['right','Повернитесь дальше вправо',44,0], ['up','Слегка поднимите подбородок',0,18],
+  ['front','Смотрите прямо',0,0], ['left-q','Начните поворот влево',-23,0],
+  ['left','Продолжайте влево',-44,0], ['right-q','Начните поворот вправо',23,0],
+  ['right','Продолжайте вправо',44,0], ['up','Слегка поднимите подбородок',0,18],
   ['down','Слегка опустите подбородок',0,-18]
 ];
 // Web returns the packed column-major face-to-camera transform.
@@ -32,5 +32,5 @@ export function hold(samples,p,t) {
   if(previous && (t-previous.t>400 || Math.hypot(p.yaw-previous.yaw,p.pitch-previous.pitch,p.roll-previous.roll)>5)) samples.length=0;
   samples.push({...p,t});
   if(samples.length>10) samples.shift();
-  return samples.length>=4 && t-samples[0].t>=650 && ['yaw','pitch','roll'].every(k=>Math.max(...samples.map(s=>s[k]))-Math.min(...samples.map(s=>s[k]))<=6);
+  return samples.length>=3 && t-samples[0].t>=420 && ['yaw','pitch','roll'].every(k=>Math.max(...samples.map(s=>s[k]))-Math.min(...samples.map(s=>s[k]))<=6);
 }

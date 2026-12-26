@@ -35,3 +35,6 @@ figure{margin:0;font-size:12px} img{display:block;width:100%;aspect-ratio:1;obje
 input[type=file]{width:100%;font-size:14px}
 #stillPreview{max-height:210px;object-fit:contain}
 #status{margin-top:10px}
+#ring line.tracking{stroke:#94f3b4;opacity:.63}
+#ring.adjust #guide,#ring.adjust #outline{stroke:#ffcf89;stroke-width:2}
+#correction{stroke:#ffcf89;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}

@@ -1,15 +1,17 @@
-import {views,pose,quality,verdict,hold} from './logic.mjs?v=scan3';
+import {views,pose,quality,verdict,hold} from './logic.mjs?v=scan4';
 import {zip} from './zip.mjs';
 const $=id=>document.getElementById(id), video=$('video');
 const samples=[], shots=[], urls=[], segments=[];
 let pendingStill, stillURL, stillSelection=0, preparing=false;
+let centering=false, guideSize;
+const recenterAt=new Set([3,5,6]);
 let generation=0, stream, detector, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
 const input=document.createElement('canvas'), inputCtx=input.getContext('2d');
 const probe=document.createElement('canvas');probe.width=probe.height=96;
 const ctx=probe.getContext('2d',{willReadFrequently:true});
 const directions=['','←','←','→','→','↑','↓'];
 const ovalIds=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
-const ring=$('ring'), guide=$('guide'), outline=$('outline');
+const ring=$('ring'), guide=$('guide'), outline=$('outline'), correction=$('correction');
 for(let i=0;i<views.length*6;i++){
   const line=document.createElementNS('http://www.w3.org/2000/svg','line');
   ring.append(line);segments.push(line);
@@ -21,6 +23,7 @@ function layoutRing(){
   const {width:w,height:h}=ring.getBoundingClientRect();
   if(!w || !h)return;
   const cx=w/2,cy=h*.42,rx=Math.min(w*.33,h*.23),ry=rx*1.32;
+  guideSize={cx,cy,rx,ry};
   attrs(guide,{cx,cy,rx,ry});
   for(const [i,line] of segments.entries()){
     const a=(i+.5)*2*Math.PI/segments.length-Math.PI/2;
@@ -37,6 +40,39 @@ function trackOutline(points){
   attrs(outline,{points:ovalIds.map(id=>`${px(points[id].x).toFixed(1)},${py(points[id].y).toFixed(1)}`).join(' ')});
   return {px,py,vw,vh};
 }
+function positionAdvice(bounds){
+  if(!bounds || !guideSize)return null;
+  const {cx,cy,rx,ry}=guideSize;
+  const {left,right,top,bottom}=bounds;
+  const x=(left+right)/2,y=(top+bottom)/2;
+  const dx=cx-x,dy=cy-y;
+  const w=right-left,h=bottom-top;
+  if(w>2.5*rx || h>2.34*ry)return {label:'Отодвиньте телефон'};
+  if(w<rx*.83 || h<ry*1.03)return {label:'Поднесите телефон ближе'};
+  const offX=Math.abs(dx)>rx*.28 || left<cx-rx*1.13 || right>cx+rx*1.13;
+  const offY=Math.abs(dy)>ry*.20 || top<cy-ry*1.16 || bottom>cy+ry*1.16;
+  if(!offX && !offY)return null;
+  if(offY && (!offX || Math.abs(dy)/ry>=Math.abs(dx)/rx)){
+    return {label:dy<0?'Лицо ниже овала. Опустите телефон':'Лицо выше овала. Поднимите телефон',x,y,dx:0,dy:Math.sign(dy)};
+  }
+  return {label:dx<0?'Верните лицо левее в овал':'Верните лицо правее в овал',x,y,dx:Math.sign(dx),dy:0};
+}
+function showPosition(advice){
+  ring.classList.toggle('adjust',Boolean(advice));
+  if(!advice?.dx && !advice?.dy){correction.removeAttribute('d');return;}
+  const {dx,dy}=advice;
+  const {cx,cy,rx,ry}=guideSize;
+  // Put the arrow next to the edge from which the face needs to return.
+  const x=cx-dx*(rx+20),y=cy-dy*(ry+20);
+  const tipX=x+dx*24,tipY=y+dy*24;
+  attrs(correction,{d:`M ${x} ${y} L ${tipX} ${tipY} m ${-dx*8-dy*7} ${-dy*8+dx*7} L ${tipX} ${tipY} l ${-dx*8+dy*7} ${-dy*8-dx*7}`});
+}
+function showProgress(fraction=0){
+  for(const [i,line] of segments.entries()){
+    line.classList.toggle('ok',i<index*6);
+    line.classList.toggle('tracking',i>=index*6 && i<index*6+Math.floor(fraction*6));
+  }
+}
 function stop(){
   clearTimeout(loadTimer);
   stream?.getTracks().forEach(t=>t.stop());stream=undefined;video.srcObject=null;
@@ -45,16 +81,16 @@ function stop(){
 function clear(message=''){
   generation++;stop();clearStill();
   for(const url of urls.splice(0)) URL.revokeObjectURL(url);
-  shots.length=samples.length=0;index=0;lastAccepted=0;slowFrames=0;trackOutline(null);
+  shots.length=samples.length=0;index=0;centering=false;lastAccepted=0;slowFrames=0;trackOutline(null);
   $('photos').replaceChildren();$('download').removeAttribute('href');
-  for(const c of segments)c.classList.remove('ok');
+  showProgress();showPosition(null);
   for(const id of ['capture','manualCapture','review','cancel','switchManual'])$(id).hidden=true;
   $('intro').hidden=Boolean(message);$('hint').textContent='';$('status').textContent=message;
 }
 function prompt(){
   $('count').textContent=`${index} из ${views.length} снято`;
-  $('direction').textContent=directions[index];
-  $('prompt').textContent=views[index][1];
+  $('direction').textContent=centering?'◎':directions[index];
+  $('prompt').textContent=centering?'Верните голову в центр':views[index][1];
 }
 $('cancel').onclick=()=>clear();
 addEventListener('pagehide',()=>clear());
@@ -97,33 +133,45 @@ async function frame(t,run){
       const screen=trackOutline(points);
       const raw=points?pose(result.facialTransformationMatrixes[0]?.data):null;
       const p=raw?{yaw:-raw.yaw,pitch:-raw.pitch,roll:raw.roll}:null;
-      let q,faceWidth=0;
+      let q,faceWidth=0,advice;
       if(points){
         const w=video.videoWidth,h=video.videoHeight;
         const left=Math.min(...points.map(v=>v.x))*w,right=Math.max(...points.map(v=>v.x))*w;
         const top=Math.min(...points.map(v=>v.y))*h,bottom=Math.max(...points.map(v=>v.y))*h;
         const {px,py,vw,vh}=screen || {};
         if(screen){
-          const shown=px(left/w)-px(right/w);
-          const centerX=(px(left/w)+px(right/w))/2,centerY=(py(top/h)+py(bottom/h))/2;
-          const inside=Math.abs(centerX-vw*.5)<vw*.15 && Math.abs(centerY-vh*.42)<vh*.16 && py(top/h)>0 && py(bottom/h)<vh*.75;
-          faceWidth=inside?shown/vw:0;
+          const bounds={left:px(right/w),right:px(left/w),top:py(top/h),bottom:py(bottom/h)};
+          advice=positionAdvice(bounds);
+          faceWidth=(bounds.right-bounds.left)/vw;
         }
         if(right>left && bottom>top){
           ctx.drawImage(video,left,top,right-left,bottom-top,0,0,96,96);
           q=quality(ctx.getImageData(0,0,96,96).data,96,96);
         }
       }
-      const problem=verdict(q?p:null,q,views[index],faceWidth);
-      if(problem){samples.length=0;$('hint').textContent=problem===views[index][1]?'':problem;}
-      else{
-        $('hint').textContent='Замрите на секунду…';
-        if(hold(samples,p,t)){
+      showPosition(advice);
+      const target=centering?views[0]:views[index];
+      const problem=advice?.label || verdict(q?p:null,q,target,faceWidth);
+      if(problem){
+        samples.length=0;showProgress();$('prompt').textContent=advice?.label || (centering?'Верните голову в центр':views[index][1]);
+        $('direction').textContent=advice?'':centering?'◎':directions[index];
+        $('hint').textContent=advice?'':problem===target[1]?'':problem;
+      }else{
+        prompt();
+        const ready=hold(samples,p,t);
+        $('hint').textContent=centering?'':'Задержитесь на мгновение';
+        showProgress(centering?0:Math.min(.99,(t-samples[0].t)/420));
+        if(ready){
+          if(centering){
+            centering=false;lastAccepted=t;samples.length=0;prompt();
+            requestAnimationFrame(next=>frame(next,run));return;
+          }
           const shot=await jpeg(video,video.videoWidth,video.videoHeight,()=>run===generation);
           if(run!==generation)return;
           shots.push({...shot,method:'automatic',extension:'jpg',view:views[index][0],label:views[index][1],pose:p,quality:q,faceWidth});
           samples.length=0;lastAccepted=t;index++;
-          for(const c of segments.slice(0,index*6))c.classList.add('ok');
+          showProgress();
+          centering=recenterAt.has(index);
           if(index===views.length){await review(run);return;}
           prompt();
         }
