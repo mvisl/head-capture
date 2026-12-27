@@ -1,13 +1,13 @@
-import {views,pose,quality,verdict,hold,lighting} from './logic.mjs?v=scan5';
-import {startRecording} from './recording.mjs?v=scan5';
-import {zip} from './zip.mjs?v=scan5';
+import {views,pose,quality,verdict,hold,lighting} from './logic.mjs?v=scan6';
+import {startRecording} from './recording.mjs?v=scan6';
+import {zip} from './zip.mjs?v=scan6';
 const $=id=>document.getElementById(id), video=$('video');
 const samples=[], shots=[], urls=[], segments=[];
 let pendingStill, stillURL, stillSelection=0, preparing=false;
 let centering=false, guideSize;
 const lightState={dark:false,count:0};
 const recenterAt=new Set([3,5,6]);
-let generation=0, stream, detector, recording, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
+let generation=0, stream, detector, recording, savedClip, loadTimer, lastAccepted, slowFrames=0, index=0, lastVideo=-1, lastCheck=0, interval=125;
 const input=document.createElement('canvas'), inputCtx=input.getContext('2d');
 const probe=document.createElement('canvas');probe.width=probe.height=96;
 const ctx=probe.getContext('2d',{willReadFrequently:true});
@@ -78,7 +78,7 @@ function stop(){
   detector?.close();detector=undefined;
 }
 function clear(message=''){
-  generation++;recording && recording.discard();recording=undefined;stop();clearStill();
+  generation++;recording && recording.discard();recording=undefined;savedClip=undefined;stop();clearStill();
   for(const url of urls.splice(0)) URL.revokeObjectURL(url);
   shots.length=samples.length=0;index=0;centering=false;lastAccepted=0;slowFrames=0;trackOutline(null);
   $('photos').replaceChildren();$('download').removeAttribute('href');
@@ -187,9 +187,11 @@ async function frame(t,run){
 function url(blob){const value=URL.createObjectURL(blob);urls.push(value);return value;}
 async function review(run){
   $('capture').hidden=true;$('switchManual').hidden=true;$('status').textContent='Готовим архив…';
-  const clip=recording?await recording.finish():null;
+  const clip=recording?await recording.finish():savedClip;
   if(run!==generation)return;
-  recording=undefined;stop();
+  recording=undefined;savedClip=clip;stop();
+  for(const preview of urls.splice(0))URL.revokeObjectURL(preview);
+  $('photos').replaceChildren();
   const files=[], meta=[];
   for(const [i,{blob,thumbnail,label,...data}] of shots.entries()){
     const filename=`${i+1}-${data.view}.${data.extension}`;files.push([filename,blob]);meta.push({filename,...data});
@@ -202,7 +204,7 @@ async function review(run){
   const file=await zip(files,{active:()=>run===generation,progress:(done,total)=>{if(run===generation)$('status').textContent=`Готовим ZIP: ${done} из ${total}`;}});if(run!==generation)return;
   $('download').href=url(file);
   $('resultText').textContent=`Снимков: ${shots.length}.${clip?' В архиве также короткое видео без звука.':' Видео не сохранено. В архиве будут снимки.'}`;
-  $('review').hidden=false;$('cancel').hidden=true;$('status').textContent='';
+  $('extras').hidden=index!==views.length;$('review').hidden=false;$('cancel').hidden=true;$('status').textContent='';
 }
 
 const manualViews=[...views,['ear-left','Снимите левое ухо'],['ear-right','Снимите правое ухо'],['back','Снимите затылок']];
@@ -278,3 +280,5 @@ $('accept').onclick=()=>{
   if(index===manualViews.length)manualReview();else manualPrompt();
 };
 $('skipBack').onclick=manualReview;
+
+$('extras').onclick=()=>{ $('review').hidden=true;$('manualCapture').hidden=false;manualPrompt(); };

@@ -40,7 +40,7 @@ export function verdict(p,q,view,faceWidth) {
   return '';
 }
 export function hold(samples,p,t) {
-  const previous=samples.at(-1);
+  const previous=samples[samples.length-1];
   if(previous && (t-previous.t>400 || Math.hypot(p.yaw-previous.yaw,p.pitch-previous.pitch,p.roll-previous.roll)>5)) samples.length=0;
   samples.push({...p,t});
   if(samples.length>10) samples.shift();
